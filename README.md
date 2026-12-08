@@ -31,7 +31,7 @@ you can also skip files that already exist by using `-o`/`--no-overwrite`
 just check `--help` i shouldn't be telling you all this
 
 ### list
-for now, list does only one thing: gives you a big list of entries from the top directory
+list does only one thing: it gives you a big list of entries from the top directory
 
 ### info
 shows very basic info about a given format . not much to comment
