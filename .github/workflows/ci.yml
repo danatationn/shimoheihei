@@ -70,10 +70,15 @@ jobs:
             sudo apt-get install -y gcc-aarch64-linux-gnu
           fi
 
-    - name: Rust cache
-      uses: swatinem/rust-cache@v2
-      with:
-        key: ${{ matrix.target }}
+    - name: Install Rust nightly
+      run: |
+          rustup toolchain install nightly --profile minimal
+          rustup default nightly
+
+    # - name: Rust cache
+    #   uses: swatinem/rust-cache@v2
+    #   with:
+    #     key: ${{ matrix.target }}
 
     - name: Install Rust targets
       run: |
@@ -113,9 +118,15 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-      - uses: swatinem/rust-cache@v2
-        with:
-          key: lint
+      # - uses: swatinem/rust-cache@v2
+      #   with:
+      #     key: lint
+
+      - name: Install Rust nightly
+        run: |
+            rustup toolchain install nightly --profile minimal
+            rustup default nightly
+
       - run: cargo fmt --all --check
       - run: cargo clippy --workspace --all-targets -- -D warnings
 
@@ -128,7 +139,13 @@ jobs:
         os: [ubuntu-latest, windows-latest, macos-latest]
     steps:
       - uses: actions/checkout@v7
-      - uses: swatinem/rust-cache@v2
-        with:
-          key: test-${{ matrix.os }}
+      # - uses: swatinem/rust-cache@v2
+      #   with:
+      #     key: test-${{ matrix.os }}
+
+      - name: Install Rust nightly
+        run: |
+            rustup toolchain install nightly --profile minimal
+            rustup default nightly
+
       - run: cargo test --workspace --all-targets
