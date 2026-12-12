@@ -28,16 +28,10 @@ pub fn from(args: &ListArgs) {
         std::process::exit(2);
     };
 
-    if let Ok(kif) = Kif::from_file(&file, None) {
-        let toc_seed = get_toc_seed(ArgsType::List(args.clone()), Some(path));
+    let toc_seed = get_toc_seed(ArgsType::List(args.clone()), Some(path));
 
+    if let Ok(kif) = Kif::from_file(&file, toc_seed) {
         for entry in &mut kif.entries() {
-            if let Some(toc_seed) = toc_seed
-                && kif.is_encrypted()
-            {
-                entry.deobfuscate_file_name(toc_seed);
-            }
-
             if let Some(file_name) = entry.file_name() {
                 println!("{}", file_name);
             }
