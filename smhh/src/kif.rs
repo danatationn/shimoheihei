@@ -100,7 +100,7 @@ impl Kif {
 
         if let Some(blowfish) = &self.blowfish {
             for entry in &mut self.entries {
-                if entry.was_deobfuscated() {
+                if entry.name_is_deobfuscated() {
                     continue;
                 }
                 entry.blowfish = Some(Arc::clone(blowfish));
@@ -142,7 +142,8 @@ pub struct KifEntry {
     offset: u32,
     length: u32,
     blowfish: Option<Arc<BlowfishLE>>,
-    was_deobfuscated: bool,
+    name_is_deobfuscated: bool,
+    info_is_deobfuscated: bool,
 }
 
 #[derive(Error, Debug)]
@@ -177,7 +178,8 @@ impl KifEntry {
             offset,
             length,
             blowfish: None,
-            was_deobfuscated: false,
+            name_is_deobfuscated: false,
+            info_is_deobfuscated: false,
         };
 
         if let Some(blowfish) = blowfish {
@@ -189,7 +191,7 @@ impl KifEntry {
     }
 
     pub fn deobfuscate_file_name(&mut self, toc_seed: u32) {
-        if self.is_key_entry() || self.file_name.is_some() {
+        if self.is_key_entry() || self.name_is_deobfuscated() {
             return;
         }
 
@@ -200,10 +202,11 @@ impl KifEntry {
             .wrapping_add((key >> 8) as u8)
             .wrapping_add(key as u8) as usize;
         self.file_name = Some(beaufort_cipher(self.file_name_raw, shift));
+        self.name_is_deobfuscated = true;
     }
 
     pub fn deobfuscate_info(&mut self, blowfish: Arc<BlowfishLE>) -> Result<(), KifEntryError> {
-        if self.was_deobfuscated {
+        if self.info_is_deobfuscated() {
             return Ok(());
         }
 
@@ -220,7 +223,7 @@ impl KifEntry {
         self.offset = u32::from_le_bytes(decrypted_bytes[0..4].try_into()?);
         self.length = u32::from_le_bytes(decrypted_bytes[4..8].try_into()?);
 
-        self.was_deobfuscated = true;
+        self.info_is_deobfuscated = true;
 
         Ok(())
     }
@@ -308,10 +311,14 @@ impl KifEntry {
         self.index
     }
 
-    pub fn was_deobfuscated(&self) -> bool {
-        self.was_deobfuscated
+    pub fn name_is_deobfuscated(&self) -> bool {
+        self.name_is_deobfuscated
     }
 
+    pub fn info_is_deobfuscated(&self) -> bool {
+        self.info_is_deobfuscated
+    }
+    
     pub fn is_key_entry(&self) -> bool {
         if let Some(file_name) = self.file_name() {
             file_name.to_lowercase() == "__key__.dat"
