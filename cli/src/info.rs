@@ -16,7 +16,7 @@ pub struct InfoArgs {
     pub toc_seed: Option<u32>,
 }
 
-pub fn from(args: &InfoArgs) -> () {
+pub fn from(args: &InfoArgs) {
     let Ok(path) = dunce::canonicalize(&args.file_path) else {
         eprintln!("Error: Couldn't canonicalize file path!");
         std::process::exit(3);
@@ -69,7 +69,7 @@ pub fn from(args: &InfoArgs) -> () {
 
     safe_seek_file_to_start(&mut file);
 
-    if let Ok(kif) = Kif::from_file(&file) {
+    if let Ok(kif) = Kif::from_file(&file, None) {
         println!("{kif:?}");
         std::process::exit(0);
     }
@@ -117,7 +117,7 @@ pub fn from(args: &InfoArgs) -> () {
     std::process::exit(2);
 }
 
-fn safe_seek_file_to_start(file: &mut File) -> () {
+fn safe_seek_file_to_start(file: &mut File) {
     file.seek(SeekFrom::Start(0)).unwrap_or_else(|_| {
         eprintln!("Error: Couldn't seek file!");
         std::process::exit(5);

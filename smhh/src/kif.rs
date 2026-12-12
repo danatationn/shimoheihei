@@ -3,10 +3,10 @@ use blowfish::{
     BlowfishLE,
     cipher::{BlockDecrypt, KeyInit, consts::U8, generic_array::GenericArray},
 };
+use encoding_rs::SHIFT_JIS;
 use memmap2::Mmap;
 use std::io::Cursor;
 use std::{
-    fmt,
     fs::File,
     io::{Read, Seek, SeekFrom},
     sync::Arc,
@@ -15,23 +15,22 @@ use thiserror::Error;
 
 // kclib Intergrated File
 
+#[derive(Debug)]
 pub struct Kif {
-    pub entry_count: u32,
-    pub entries: Vec<KifEntry>,
-    pub blowfish_key: Option<[u8; 4]>,
-    pub blowfish: Option<Arc<BlowfishLE>>,
-    pub toc_seed: Option<u32>,
+    entries: Vec<KifEntry>,
+    blowfish_key: Option<[u8; 4]>,
+    blowfish: Option<Arc<BlowfishLE>>,
+    toc_seed: Option<u32>,
     mmap: Option<Arc<Mmap>>,
+    is_encrypted: bool,
 }
 
 #[derive(Error, Debug)]
 pub enum KifError {
-    #[error("This KIF is invalid! ({0:?})")]
+    #[error("KIF has the wrong signature! Expected \"KIF\\0\", got ({0:?})")]
     InvalidSignature([u8; 4]),
     #[error("Io error: {0}")]
     Io(#[from] std::io::Error),
-    #[error("Blowfish key is invalid!")]
-    InvalidBlowfishKey,
     #[error("TODO")]
     NoArchiveData,
     #[error("Entry error: {0}")]
@@ -39,70 +38,75 @@ pub enum KifError {
 }
 
 impl Kif {
-    pub fn from_file(file: &File) -> Result<Self, KifError> {
+    pub fn from_file(file: &File, toc_seed: Option<u32>) -> Result<Self, KifError> {
         let mmap = unsafe { Mmap::map(file)? };
         let mut cursor = Cursor::new(&mmap);
-        let mut kif = Self::from_reader(&mut cursor)?;
+        let mut kif = Self::from_reader(&mut cursor, toc_seed)?;
         kif.mmap = Some(Arc::new(mmap));
 
         Ok(kif)
     }
 
-    pub fn from_bytes(bytes: &[u8]) -> Result<Self, KifError> {
-        Self::from_reader(&mut Cursor::new(bytes))
+    pub fn from_bytes(bytes: &[u8], toc_seed: Option<u32>) -> Result<Self, KifError> {
+        Self::from_reader(&mut Cursor::new(bytes), toc_seed)
     }
 
-    pub fn from_reader<R: Read + Seek>(reader: &mut R) -> Result<Self, KifError> {
+    pub fn from_reader<R: Read + Seek>(reader: &mut R, toc_seed: Option<u32>) -> Result<Self, KifError> {
         let mut signature = [0u8; 4];
         reader.read_exact(&mut signature)?;
-        if signature != *b"KIF\0" {
+        if &signature != b"KIF\0" {
             return Err(KifError::InvalidSignature(signature));
         }
 
         let entry_count = reader.read_le::<u32>()?;
         let mut entries: Vec<KifEntry> = Vec::with_capacity(entry_count as usize);
 
-        let entry = KifEntry::from(reader, 0)?;
-        let mut blowfish_key: Option<[u8; 4]> = None;
         let mut blowfish: Option<Arc<BlowfishLE>> = None;
-        if entry.file_name_raw.starts_with(b"__key__.dat") {
-            let mut mt = MersenneTwister::from_seed(entry.length);
-            blowfish_key = Some(mt.next_u32().to_le_bytes());
-            let blowfish_inst =
-                BlowfishLE::new_from_slice(&blowfish_key.unwrap()).map_err(|_| KifError::InvalidBlowfishKey)?;
-            blowfish = Some(Arc::new(blowfish_inst));
-        }
-        entries.push(entry);
+        let mut blowfish_key: Option<[u8; 4]> = None;
+        let mut is_encrypted: bool = false;
 
-        for i in 1..entry_count {
-            let entry = if let Some(blowfish) = &blowfish {
-                KifEntry::from_with_blowfish(reader, i, blowfish.clone())?
-            } else {
-                KifEntry::from(reader, i)?
-            };
+        for i in 0..entry_count {
+            let mut entry = KifEntry::from(reader, i, blowfish.clone())?;
+
+            if i == 0 && entry.is_key_entry() {
+                is_encrypted = true;
+
+                let mut mt = MersenneTwister::from_seed(entry.length);
+                blowfish_key = Some(mt.next_u32().to_le_bytes());
+                let blowfish_inst = BlowfishLE::new_from_slice(&blowfish_key.unwrap()).expect("4-byte key");
+                blowfish = Some(Arc::new(blowfish_inst));
+            }
+
+            if blowfish.is_some()
+                && let Some(toc_seed) = toc_seed
+            {
+                entry.deobfuscate_file_name(toc_seed);
+            }
             entries.push(entry);
         }
 
         Ok(Kif {
-            entry_count,
             entries,
             blowfish_key,
             blowfish,
-            toc_seed: None,
+            toc_seed,
             mmap: None,
+            is_encrypted,
         })
     }
 
-    pub fn deobfuscate_entries(&mut self, toc_seed: u32) -> Result<(), KifError> {
+    pub fn deobfuscate_entries(&mut self, toc_seed: u32) {
         self.toc_seed = Some(toc_seed);
 
         if let Some(blowfish) = &self.blowfish {
             for entry in &mut self.entries {
+                if entry.was_deobfuscated() {
+                    continue;
+                }
                 entry.blowfish = Some(Arc::clone(blowfish));
                 entry.deobfuscate_file_name(toc_seed);
             }
         }
-        Ok(())
     }
 
     pub fn extract_entry_from_file(&self, entry: &KifEntry) -> Result<Vec<u8>, KifError> {
@@ -112,49 +116,41 @@ impl Kif {
 
         Ok(entry.extract_from_bytes(bytes)?)
     }
-}
 
-impl fmt::Display for Kif {
-    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
-        write!(f, "{} entries", self.entry_count)?;
-        if self.blowfish_key.is_some() {
-            write!(f, ", encrypted")?;
-        }
-        if let Some(toc_seed) = self.toc_seed {
-            write!(f, " (Seed: {})", toc_seed)?;
-        }
+    pub fn entries(&self) -> Vec<KifEntry> {
+        self.entries.clone()
+    }
 
-        Ok(())
+    pub fn toc_seed(&self) -> Option<u32> {
+        self.toc_seed
+    }
+
+    pub fn is_encrypted(&self) -> bool {
+        self.is_encrypted
+    }
+
+    pub fn blowfish_key(&self) -> Option<u32> {
+        self.blowfish_key.map(u32::from_le_bytes)
     }
 }
 
-impl fmt::Debug for Kif {
-    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
-        f.debug_struct("Kif")
-            .field("entry_count", &self.entry_count)
-            .field("blowfish_key", &self.blowfish_key)
-            .field("blowfish", &self.blowfish)
-            .field("toc_seed", &self.toc_seed)
-            .finish()
-    }
-}
-
+#[derive(Debug, Clone)]
 pub struct KifEntry {
-    pub index: u32,
-    pub file_name_raw: [u8; 64],
-    pub file_name: Option<[u8; 64]>,
-    pub offset: u32,
-    pub length: u32,
-    pub blowfish: Option<Arc<BlowfishLE>>,
-    pub decrypted: bool,
+    index: u32,
+    file_name_raw: [u8; 64],
+    file_name: Option<[u8; 64]>,
+    offset: u32,
+    length: u32,
+    blowfish: Option<Arc<BlowfishLE>>,
+    was_deobfuscated: bool,
 }
 
 #[derive(Error, Debug)]
 pub enum KifEntryError {
     #[error("Tried reading data from __key__.dat")]
     KeyData(),
-    #[error("Corrupt header values ({0}. {1})")]
-    CorruptHeader(u32, String),
+    #[error("KIF entry number {0} has corrupt header values")]
+    CorruptHeader(u32),
 
     #[error("Io error: {0}")]
     Io(#[from] std::io::Error),
@@ -163,41 +159,41 @@ pub enum KifEntryError {
 }
 
 impl KifEntry {
-    pub fn from<R: Read + Seek>(reader: &mut R, index: u32) -> Result<KifEntry, KifEntryError> {
+    pub fn from<R: Read + Seek>(
+        reader: &mut R,
+        index: u32,
+        blowfish: Option<Arc<BlowfishLE>>,
+    ) -> Result<KifEntry, KifEntryError> {
         reader.seek(SeekFrom::Start(8 + (8 + 64) * index as u64))?;
         let mut file_name_raw = [0u8; 64];
         reader.read_exact(&mut file_name_raw)?;
         let offset = reader.read_le::<u32>()?;
         let length = reader.read_le::<u32>()?;
 
-        Ok(KifEntry {
+        let mut entry = KifEntry {
             index,
             file_name_raw,
             file_name: None,
             offset,
             length,
             blowfish: None,
-            decrypted: false,
-        })
-    }
+            was_deobfuscated: false,
+        };
 
-    pub fn from_with_blowfish<R: Read + Seek>(
-        reader: &mut R,
-        pos: u32,
-        blowfish: Arc<BlowfishLE>,
-    ) -> Result<KifEntry, KifEntryError> {
-        let mut entry = Self::from(reader, pos)?;
-        entry.blowfish = Some(Arc::clone(&blowfish));
-        entry.deobfuscate_info(Arc::clone(&blowfish))?;
+        if let Some(blowfish) = blowfish {
+            entry.blowfish = Some(Arc::clone(&blowfish));
+            entry.deobfuscate_info(Arc::clone(&blowfish))?;
+        }
+
         Ok(entry)
     }
 
     pub fn deobfuscate_file_name(&mut self, toc_seed: u32) {
-        if self.file_name_raw.starts_with(b"__key__.dat") {
+        if self.is_key_entry() || self.file_name.is_some() {
             return;
         }
 
-        let mut mt = MersenneTwister::from_seed(toc_seed + self.index);
+        let mut mt = MersenneTwister::from_seed(toc_seed.wrapping_add(self.index));
         let key = mt.next_u32();
         let shift = ((key >> 24) as u8)
             .wrapping_add((key >> 16) as u8)
@@ -207,10 +203,8 @@ impl KifEntry {
     }
 
     pub fn deobfuscate_info(&mut self, blowfish: Arc<BlowfishLE>) -> Result<(), KifEntryError> {
-        if self.decrypted {
+        if self.was_deobfuscated {
             return Ok(());
-        } else {
-            self.decrypted = true;
         }
 
         self.offset = self.offset.wrapping_add(self.index);
@@ -226,6 +220,8 @@ impl KifEntry {
         self.offset = u32::from_le_bytes(decrypted_bytes[0..4].try_into()?);
         self.length = u32::from_le_bytes(decrypted_bytes[4..8].try_into()?);
 
+        self.was_deobfuscated = true;
+
         Ok(())
     }
 
@@ -233,27 +229,25 @@ impl KifEntry {
         let start = self.offset as usize;
         let end = start
             .checked_add(self.length as usize)
-            .ok_or_else(|| KifEntryError::CorruptHeader(self.index, self.get_file_name()))?;
+            .ok_or(KifEntryError::CorruptHeader(self.index))?;
 
         Ok((start, end))
     }
 
-    fn decrypt_blowfish_in_place(&self, bytes: &mut [u8]) -> Result<(), KifEntryError> {
+    fn decrypt_blowfish_in_place(&self, bytes: &mut [u8]) {
         let Some(blowfish) = &self.blowfish else {
-            return Ok(());
+            return;
         };
 
         let full_blocks = bytes.len() / 8;
         if full_blocks == 0 {
-            return Ok(());
+            return;
         }
 
         let blocks =
             unsafe { std::slice::from_raw_parts_mut(bytes.as_mut_ptr() as *mut GenericArray<u8, U8>, full_blocks) };
 
         blowfish.decrypt_blocks(blocks);
-
-        Ok(())
     }
 
     pub fn extract_from_reader<R: Read + Seek>(&self, reader: &mut R) -> Result<Vec<u8>, KifEntryError> {
@@ -267,7 +261,7 @@ impl KifEntry {
         let mut data = vec![0; self.length as usize];
         reader.read_exact(&mut data)?;
 
-        self.decrypt_blowfish_in_place(&mut data)?;
+        self.decrypt_blowfish_in_place(&mut data);
 
         Ok(data)
     }
@@ -279,59 +273,55 @@ impl KifEntry {
 
         let (start, end) = self.checked_range()?;
         if end > bytes.len() {
-            return Err(KifEntryError::CorruptHeader(self.index, self.get_file_name()));
+            return Err(KifEntryError::CorruptHeader(self.index));
         }
 
         let mut data = bytes
             .get(start..end)
-            .ok_or_else(|| KifEntryError::CorruptHeader(self.index, self.get_file_name()))?
+            .ok_or(KifEntryError::CorruptHeader(self.index))?
             .to_vec();
 
-        self.decrypt_blowfish_in_place(&mut data)?;
+        self.decrypt_blowfish_in_place(&mut data);
 
         Ok(data)
     }
 
-    pub fn get_file_name(&self) -> String {
-        let mut file_name = String::new();
+    pub fn file_name(&self) -> Option<String> {
         let name_arr = if let Some(file_name) = self.file_name {
             file_name
         } else {
             self.file_name_raw
         };
 
-        for byte in name_arr {
-            if byte == 0 {
-                break;
-            }
-            if byte.is_ascii_graphic() {
-                file_name.push(byte as char);
-            }
+        let end = name_arr.iter().position(|&b| b == 0).unwrap_or(name_arr.len());
+
+        let (cow, _encoding_used, had_errors) = SHIFT_JIS.decode(&name_arr[..end]);
+
+        if had_errors {
+            return None;
         }
 
-        file_name
+        Some(cow.to_string())
     }
-}
 
-impl fmt::Display for KifEntry {
-    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
-        write!(f, "{}. {}", self.index, self.get_file_name())?;
-        if !self.decrypted && self.get_file_name() != "__key__.dat" {
-            write!(f, ", encrypted")?;
+    pub fn index(&self) -> u32 {
+        self.index
+    }
+
+    pub fn was_deobfuscated(&self) -> bool {
+        self.was_deobfuscated
+    }
+
+    pub fn is_key_entry(&self) -> bool {
+        if let Some(file_name) = self.file_name() {
+            file_name.to_lowercase() == "__key__.dat"
+        } else {
+            // if the name is invalid then cs2 won't read the archive as encrypted
+            false
         }
-
-        Ok(())
     }
-}
 
-impl fmt::Debug for KifEntry {
-    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
-        f.debug_struct("KifEntry")
-            .field("index", &self.index)
-            .field("file_name", &self.get_file_name())
-            .field("offset", &self.offset)
-            .field("length", &self.length)
-            .field("decrypted", &self.decrypted)
-            .finish()
+    pub fn is_encrypted(&self) -> bool {
+        self.blowfish.is_some()
     }
 }

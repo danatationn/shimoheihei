@@ -139,10 +139,10 @@ impl Unpack {
             .to_string_lossy()
             .into_owned();
 
-        if let Ok(mut kif) = Kif::from_file(&file) {
+        if let Ok(mut kif) = Kif::from_file(&file, None) {
             let kif_pb = &self
                 .mpb
-                .insert_before(total_pb, ProgressBar::new(kif.entry_count as u64))
+                .insert_before(total_pb, ProgressBar::new(kif.entries().len() as u64))
                 .with_style(BAR_STYLE.clone())
                 .with_message(file_name);
 
@@ -152,14 +152,14 @@ impl Unpack {
             );
 
             if let Some(toc_seed) = toc_seed
-                && kif.blowfish_key.is_some()
+                && kif.is_encrypted()
             {
                 println!("TOC seed: {toc_seed}");
-                kif.deobfuscate_entries(toc_seed)?;
+                kif.deobfuscate_entries(toc_seed);
             }
 
-            let _ = &kif.entries.par_iter().try_for_each(|entry| {
-                if entry.file_name_raw.starts_with(b"__key__.dat") {
+            let _ = &kif.entries().par_iter().try_for_each(|entry| {
+                if entry.is_key_entry() {
                     kif_pb.inc(1);
                     return Ok(());
                 }
@@ -170,7 +170,10 @@ impl Unpack {
                 fs::create_dir_all(&dest_path)?;
 
                 // `./image/` -> `./image/cg_01.hg3`
-                let entry_path = dest_path.join(entry.get_file_name());
+                let Some(entry_file_name) = entry.file_name() else {
+                    std::process::exit(1);
+                };
+                let entry_path = dest_path.join(entry_file_name);
 
                 let reader_pb = &self
                     .mpb
@@ -419,6 +422,9 @@ impl Unpack {
             }
             ZtNode::File { name, entry } => {
                 let file_path = dest_path.join(name);
+                if let Some(parent_path) = file_path.parent() {
+                    fs::create_dir_all(parent_path)?;
+                }
 
                 let file_pb = &self
                     .mpb
@@ -450,9 +456,9 @@ where
     let path = path.as_ref();
     pb.set_message(path.to_string_lossy().into_owned());
 
-    let write = !matches!(fs::metadata(path), Ok(meta) if meta.len() > 0 && no_overwrite);
+    let should_write = !matches!(fs::metadata(path), Ok(meta) if meta.len() > 0 && no_overwrite);
 
-    if write {
+    if should_write {
         let data = data_fn()?;
         fs::write(path, data)?;
     }
@@ -460,9 +466,9 @@ where
     pb.finish_and_clear();
     mpb.println(format!(
         "{} {}",
-        if write { "* unpacked" } else { "x skipped" },
+        if should_write { "* unpacked" } else { "x skipped" },
         path.display()
     ))?;
 
-    Ok(write)
+    Ok(should_write)
 }

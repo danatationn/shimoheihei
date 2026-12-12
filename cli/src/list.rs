@@ -17,7 +17,7 @@ pub struct ListArgs {
     pub toc_seed: Option<u32>,
 }
 
-pub fn from(args: &ListArgs) -> () {
+pub fn from(args: &ListArgs) {
     let Ok(path) = dunce::canonicalize(&args.file_path) else {
         eprintln!("Error: Couldn't canonicalize file path!");
         std::process::exit(1);
@@ -27,18 +27,20 @@ pub fn from(args: &ListArgs) -> () {
         eprintln!("Error: Couldn't open file!");
         std::process::exit(2);
     };
-    
-    if let Ok(mut kif) = Kif::from_file(&mut file) {
+
+    if let Ok(kif) = Kif::from_file(&file, None) {
         let toc_seed = get_toc_seed(ArgsType::List(args.clone()), Some(path));
 
-        for entry in &mut kif.entries {
+        for entry in &mut kif.entries() {
             if let Some(toc_seed) = toc_seed
-                && kif.blowfish_key.is_some()
+                && kif.is_encrypted()
             {
                 entry.deobfuscate_file_name(toc_seed);
             }
 
-            println!("{}", entry.get_file_name());
+            if let Some(file_name) = entry.file_name() {
+                println!("{}", file_name);
+            }
         }
 
         std::process::exit(0);
