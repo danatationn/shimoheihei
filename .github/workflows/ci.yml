@@ -145,7 +145,7 @@ jobs:
 
       - name: Install Rust nightly
         run: |
-            rustup toolchain install nightly --profile minimal
+            rustup toolchain install nightly --profile minimal --component rustfmt,clippy
             rustup default nightly
 
       - run: cargo test --workspace --all-targets
