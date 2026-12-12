@@ -78,13 +78,13 @@ pub fn debug(args: &DebugArgs) {
 
     let mut encryption_key_vec = vec![0u8; 64];
 
-    for chunk in encryption_key_vec.chunks_exact_mut(4) {
+    for chunk in encryption_key_vec.as_chunks_mut::<4>().0 {
         let value = mt.next_u32();
         chunk.copy_from_slice(&value.to_le_bytes());
     }
 
     let mut key_file_vec = vec![0u8; 64];
-    for chunk in key_file_vec.chunks_exact_mut(4) {
+    for chunk in key_file_vec.as_chunks_mut::<4>().0 {
         let value = mt.next_u32();
         chunk.copy_from_slice(&value.to_le_bytes());
     }
@@ -96,7 +96,7 @@ pub fn debug(args: &DebugArgs) {
     let mut blowfish = Blowfish::bc_init_state();
     blowfish.bc_expand_key(&encryption_key_vec);
 
-    for chunk in key_file_vec.chunks_exact_mut(8) {
+    for chunk in key_file_vec.as_chunks_mut::<8>().0 {
         let l = u32::from_le_bytes(chunk[..4].try_into().unwrap());
         let r = u32::from_le_bytes(chunk[4..].try_into().unwrap());
 
